@@ -151,7 +151,7 @@ function setTheme(dark,persist=false){
  root.dataset.theme=dark?"dark":"light";
  signature.setAttribute("aria-pressed",String(dark));
  signature.setAttribute("aria-label","Jack Cohn. Switch to "+(dark?"light":"dark")+" mode");
- document.querySelector('meta[name="theme-color"]').setAttribute("content",dark?"#151515":"#ffffff");
+ document.querySelector('meta[name="theme-color"]').setAttribute("content",dark?"#000000":"#ffffff");
  if(persist){try{localStorage.setItem("jcnvx-theme",root.dataset.theme)}catch{}}
 }
 signature.addEventListener("click",()=>{

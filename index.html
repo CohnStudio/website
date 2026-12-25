@@ -125,10 +125,17 @@ a{color:var(--link);text-decoration-color:var(--line);text-underline-offset:.21e
 ::selection{background:var(--ink);color:var(--paper)}
 button:focus-visible,a:focus-visible{outline:1px solid currentColor;outline-offset:4px}
 @media(max-width:580px){
- body{padding-inline:calc(1rem + var(--signature-offset)) 1.5rem;padding-block:3rem;display:flex;flex-direction:column}
- main{margin-block:auto}
+ :root{--signature-width:12.75rem}
+ body{padding-inline:calc(1.5rem + var(--signature-offset)) 1.5rem;padding-block:3rem;display:flex;flex-direction:column}
+ main{width:85%;max-width:22.95rem;margin-block:auto;gap:1.4875rem}
+ h2,p,footer{font-size:11.05px}
+ h2{margin-bottom:.4675rem}
+ footer{gap:.935rem}
 }
-@media(max-width:340px){:root{--signature-width:13rem}body{padding-inline-end:1rem}}
+@media(max-width:340px){
+ :root{--signature-width:11.05rem}
+ body{padding-inline:calc(1rem + var(--signature-offset)) 1rem}
+}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
 </style>
 </head>

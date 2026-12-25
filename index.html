@@ -109,7 +109,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 *{box-sizing:border-box}
 :root{--paper:#fff;--text:#242424;--muted:#737373;--link:#575757;--ink:#171717;--line:#dedede;--signature-width:15rem;--signature-offset:calc(var(--signature-width)*.2413294798);--font:"DM Mono",monospace;--tracking:-.045em;color-scheme:light;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-html[data-theme="dark"]{--paper:#151515;--text:#e2e2e2;--muted:#999;--link:#b2b2b2;--ink:#f1f1f1;--line:#393939;color-scheme:dark}
+html[data-theme="dark"]{--paper:#000000;--text:#e2e2e2;--muted:#999;--link:#b2b2b2;--ink:#f1f1f1;--line:#393939;color-scheme:dark}
 body{margin:0;padding:clamp(5rem,25vh,15rem) 1.75rem 4rem;min-height:100vh;min-height:100svh;font-family:var(--font);font-weight:400;background:var(--paper);color:var(--text)}
 body.theme-transition{transition:background-color .28s cubic-bezier(.19,.75,.2,1),color .28s ease}
 body.theme-transition h2,body.theme-transition a{transition:color .25s ease}
@@ -151,7 +151,7 @@ function setTheme(dark,persist=false){
  root.dataset.theme=dark?"dark":"light";
  signature.setAttribute("aria-pressed",String(dark));
  signature.setAttribute("aria-label","Jack Cohn. Switch to "+(dark?"light":"dark")+" mode");
- document.querySelector('meta[name="theme-color"]').setAttribute("content",dark?"#151515":"#ffffff");
+ document.querySelector('meta[name="theme-color"]').setAttribute("content",dark?"#000000":"#ffffff");
  if(persist){try{localStorage.setItem("jcnvx-theme",root.dataset.theme)}catch{}}
 }
 signature.addEventListener("click",()=>{

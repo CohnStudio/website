@@ -124,8 +124,10 @@ footer{display:flex;gap:1.1rem;flex-wrap:wrap}
 a{color:var(--link);text-decoration-color:var(--line);text-underline-offset:.21em;transition:color .25s ease}
 ::selection{background:var(--ink);color:var(--paper)}
 button:focus-visible,a:focus-visible{outline:1px solid currentColor;outline-offset:4px}
-@media(max-width:580px){body{padding-inline:calc(1rem + var(--signature-offset)) 1.5rem}}
-@media(max-width:520px){body{padding-top:5rem;padding-bottom:3rem}}
+@media(max-width:580px){
+ body{padding-inline:calc(1rem + var(--signature-offset)) 1.5rem;padding-block:3rem;display:flex;flex-direction:column}
+ main{margin-block:auto}
+}
 @media(max-width:340px){:root{--signature-width:13rem}body{padding-inline-end:1rem}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
 </style>

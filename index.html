@@ -119,8 +119,6 @@ html[data-theme="palette-10"]{--paper:#C8FF00;--logo-color:#6D58FD;--text:#6D58F
 html[data-theme="palette-11"]{--paper:#FD5001;--logo-color:#B0B1AF;--text:#B0B1AF;--muted:#B0B1AF;--link:#B0B1AF;--ink:#B0B1AF;--line:#d38561;color-scheme:light}
 html[data-theme="palette-12"]{--paper:#FF3EB5;--logo-color:#FF9827;--text:#FF9827;--muted:#FF9827;--link:#FF9827;--ink:#FF9827;--line:#ff7067;color-scheme:light}
 html[data-theme="palette-13"]{--paper:#BDABD5;--logo-color:#FC233D;--text:#FC233D;--muted:#FC233D;--link:#FC233D;--ink:#FC233D;--line:#e06081;color-scheme:light}
-html[data-theme="palette-14"]{--paper:#ED2D95;--logo-color:#40E5DE;--text:#40E5DE;--muted:#40E5DE;--link:#40E5DE;--ink:#40E5DE;--line:#8e92bd;color-scheme:light}
-html[data-theme="palette-15"]{--paper:#0011FF;--logo-color:#FFDD00;--text:#FFDD00;--muted:#FFDD00;--link:#FFDD00;--ink:#FFDD00;--line:#8c8173;color-scheme:dark}
 body{margin:0;padding:clamp(5rem,25vh,15rem) 1.75rem 4rem;min-height:100vh;min-height:100svh;font-family:var(--font);font-weight:400;background:var(--paper);color:var(--text)}
 body.theme-transition{transition:background-color .28s cubic-bezier(.19,.75,.2,1),color .28s ease}
 body.theme-transition h2,body.theme-transition a{transition:color .25s ease}
@@ -153,7 +151,7 @@ button:focus-visible,a:focus-visible{outline:1px solid currentColor;outline-offs
 </head>
 <body>
 <main>
- <h1><button id="signature" class="signature" type="button" draggable="false" aria-label="jcnvx.com logo. Cycle color scheme. Scheme 1 of 15">
+ <h1><button id="signature" class="signature" type="button" draggable="false" aria-label="jcnvx.com logo. Cycle color scheme. Scheme 1 of 13">
  <span class="logo-mark" aria-hidden="true" draggable="false"></span></button></h1>
  <section aria-label="About me"><p id="bio">Graphic designer and art director based in Los Angeles, currently helping shape the visual language at Polymarket. Over a decade of experience spanning brand identity, design systems, and campaigns at the intersection of technology, sports, gaming, and culture.
 
@@ -178,9 +176,7 @@ const themes=[
  {name:"palette-10",paper:"#C8FF00"},
  {name:"palette-11",paper:"#FD5001"},
  {name:"palette-12",paper:"#FF3EB5"},
- {name:"palette-13",paper:"#BDABD5"},
- {name:"palette-14",paper:"#ED2D95"},
- {name:"palette-15",paper:"#0011FF"}
+ {name:"palette-13",paper:"#BDABD5"}
 ];
 let activeTheme=0;
 function setTheme(index){

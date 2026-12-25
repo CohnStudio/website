@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Jack Cohn is a graphic designer and art director based in Los Angeles.">
 <meta name="theme-color" content="#ffffff">
-<title>jcnvx.com</title>
+<title>Jack Cohn</title>
 <script>
 try {if(localStorage.getItem("jcnvx-theme")==="dark")document.documentElement.dataset.theme="dark"} catch {}
 </script>
@@ -151,7 +151,7 @@ function setTheme(dark,persist=false){
  root.dataset.theme=dark?"dark":"light";
  signature.setAttribute("aria-pressed",String(dark));
  signature.setAttribute("aria-label","Jack Cohn. Switch to "+(dark?"light":"dark")+" mode");
- document.querySelector('meta[name="theme-color"]').setAttribute("content",dark?"#000000":"#ffffff");
+ document.querySelector('meta[name="theme-color"]').setAttribute("content",dark?"#151515":"#ffffff");
  if(persist){try{localStorage.setItem("jcnvx-theme",root.dataset.theme)}catch{}}
 }
 signature.addEventListener("click",()=>{

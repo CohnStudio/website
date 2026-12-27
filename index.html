@@ -234,7 +234,7 @@ setTheme(0);
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const touchMode=window.matchMedia("(hover: none) and (pointer: coarse)");
   const nozzleSize = 120;
-  const brushScale = .55;
+  const brushScale = touchMode.matches ? .4125 : .55; // 25% smaller on touch-only mobile.
   const fineScale = 2;
   const holdDelay = 85;
   const spacing = 4.2*brushScale;

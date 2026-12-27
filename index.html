@@ -883,26 +883,43 @@ setTheme(0);
     if(drips.length)dripFrame=requestAnimationFrame(runoffTick);
   }
 
-  // Follow the logo's existing 280ms color transition when the user switches
-  // palettes. No animation runs unless the pigment is being used or recolored.
+  // Every colorway change starts with a completely clean surface.
+  // Clear even when the new logo color equals the old one (white/black
+  // red-logo themes), and cancel wet runs so nothing can reappear.
+  function clearPaint(){
+    if(active)stop();
+    if(dripFrame){cancelAnimationFrame(dripFrame);dripFrame=0;}
+    if(tintFrame){cancelAnimationFrame(tintFrame);tintFrame=0;}
+    if(reverseFrame){cancelAnimationFrame(reverseFrame);reverseFrame=0;}
+    tiles.clear();
+    wetness.clear();
+    recentRuns.length=0;
+    drips.length=0;
+    hasPaint=false;
+    recolor(targetColor);
+    if(reverseType){
+      reverseType.style.visibility="hidden";
+      if(mobileTypeCanvas){
+        const ctx=mobileTypeCanvas.getContext("2d");
+        if(ctx){ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,mobileTypeCanvas.width,mobileTypeCanvas.height);}
+      }else{
+        reverseType.style.maskImage="none";
+        reverseType.style.webkitMaskImage="none";
+      }
+    }
+    if(reverseMask){
+      const ctx=reverseMask.getContext("2d");
+      if(ctx){ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,reverseMask.width,reverseMask.height);}
+    }
+  }
   const observer=new MutationObserver(()=>{
     if(!ready)return;
-    queueReverseType();
+    clearPaint();
     const color=readColor();
-    if(color===targetColor)return;
-    targetColor=color;
-    tintBrushes(color);
-    if(tintFrame){cancelAnimationFrame(tintFrame);tintFrame=0;}
-    if(!hasPaint)return;
-    if(reducedMotion.matches || !logo){recolor(color);return;}
-    const start=performance.now();
-    const follow=(now)=>{
-      const intermediate=getComputedStyle(logo).backgroundColor;
-      recolor(intermediate || targetColor);
-      if(now-start<300)tintFrame=requestAnimationFrame(follow);
-      else{recolor(targetColor);tintFrame=0;}
-    };
-    tintFrame=requestAnimationFrame(follow);
+    if(color!==targetColor){
+      targetColor=color;
+      tintBrushes(color);
+    }
   });
   observer.observe(root,{attributes:true,attributeFilter:["data-theme"]});
 

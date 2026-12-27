@@ -131,7 +131,7 @@ h2,p,footer{font-size:13px;font-weight:400;line-height:1.64;letter-spacing:var(-
 h2{margin:0 0 .55rem;color:var(--muted)}
 p{margin:0}
 footer{display:flex;gap:1.1rem;flex-wrap:wrap}
-a{color:var(--link);text-decoration-color:var(--line);text-underline-offset:.21em;transition:color .25s ease}
+a{color:var(--link);text-decoration-color:currentColor;text-underline-offset:.21em;transition:color .25s ease}
 ::selection{background:var(--ink);color:var(--paper)}
 button:focus-visible,a:focus-visible{outline:1px solid currentColor;outline-offset:4px}
 @media(max-width:580px){
@@ -145,10 +145,36 @@ button:focus-visible,a:focus-visible{outline:1px solid currentColor;outline-offs
 @media(max-width:340px){
  body{padding-inline:2.33rem}
 }
+/* Touch-only devices use the viewport as a fixed painting surface.
+   Desktop scrolling and mouse behavior are not affected. */
+@media (hover:none) and (pointer:coarse){
+ html{height:100%;overflow:hidden;overscroll-behavior:none;touch-action:none}
+ body{position:fixed;inset:0;width:100%;height:100svh;height:100dvh;min-height:0;overflow:hidden;overscroll-behavior:none;touch-action:none}
+}
+/* Keep all content reachable even in short landscape mobile viewports. */
+@media (hover:none) and (pointer:coarse) and (max-height:520px){
+ :root{--logo-width:clamp(3.1rem,16vh,5.6rem)}
+ body{display:flex;flex-direction:column;padding:clamp(.6rem,2.5vh,1.25rem) 1.75rem}
+ main{width:100%;max-width:27rem;margin-block:auto;gap:clamp(.55rem,2.3vh,1rem);top:0}
+ h2,p,footer{font-size:clamp(9.5px,2.6vh,11.05px);line-height:1.45}
+ h2{margin-bottom:.26rem}
+}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
+/* The aerosol layer stays behind the type, logo and links. */
+#spray-layer{position:fixed;inset:0;display:block;width:100%;height:100%;pointer-events:none;z-index:0}
+main{z-index:1}
+/* An exact duplicate of the type is revealed ONLY by the pigment mask.
+   It uses the current palette's paper color, not a new accent or outline. */
+.paint-type-reverse{position:absolute;inset:0;display:flex;flex-direction:column;gap:inherit;z-index:1;pointer-events:none;visibility:hidden;color:var(--paper);mask-size:100% 100%;mask-repeat:no-repeat;mask-mode:alpha;-webkit-mask-size:100% 100%;-webkit-mask-repeat:no-repeat}
+.paint-type-reverse *{pointer-events:none}
+.paint-type-reverse h1{visibility:hidden}
+.paint-type-reverse h2,.paint-type-reverse a{color:inherit}
+html[data-theme="light"] .paint-type-reverse,html[data-theme="dark"] .paint-type-reverse{visibility:hidden!important}
+html.is-spraying,html.is-spraying *{cursor:crosshair!important;-webkit-user-select:none;user-select:none}
 </style>
 </head>
 <body>
+<canvas id="spray-layer" aria-hidden="true"></canvas>
 <main>
  <h1><button id="signature" class="signature" type="button" draggable="false" aria-label="jcnvx.com logo. Cycle color scheme. Scheme 1 of 12">
  <span class="logo-mark" aria-hidden="true" draggable="false"></span></button></h1>
@@ -191,6 +217,750 @@ signature.addEventListener("click",()=>{
  setTheme((activeTheme+1)%themes.length);
 });
 setTheme(0);
+</script>
+<script>
+(() => {
+  "use strict";
+  const canvas = document.getElementById("spray-layer");
+  const screen = canvas && canvas.getContext("2d", {alpha:true});
+  if (!screen) return;
+
+  const root = document.documentElement;
+  const logo = document.querySelector(".logo-mark");
+  const content = document.querySelector("main");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const touchMode=window.matchMedia("(hover: none) and (pointer: coarse)");
+  const nozzleSize = 120;
+  const brushScale = .55;
+  const fineScale = 2;
+  const holdDelay = 85;
+  const spacing = 4.2*brushScale;
+  const paintExclusions = "a,button,input,textarea,select,label,p,h2,[contenteditable]";
+  const touchExclusions = "a,button,input,textarea,select,label,[contenteditable]";
+
+  // Permanent paint is stored in fixed-resolution world-space tiles.
+  // The origin is the portfolio's content, not the browser viewport.
+  const tileSize=256,tileScale=2,tiles=new Map();
+  let ready=false,originX=0,originY=0,worldBottom=0;
+  let width=0,height=0,ratioX=1,ratioY=1;
+  let brushes=[], tinted=[];
+  let targetColor="", hasPaint=false;
+  let active=null, frame=0, tintFrame=0, resizeFrame=0, strokeSerial=0;
+  let warmScheduled=false;
+  let reverseType=null,reverseMask=null,reverseFrame=0,typeWidth=0,typeHeight=0;
+
+  const makeCanvas = (w,h) => {
+    const c = document.createElement("canvas");
+    c.width=w; c.height=h;
+    return c;
+  };
+  const random = Math.random;
+  const rnd = (a,b) => a+(b-a)*random();
+  const gaussian = () => Math.sqrt(-2*Math.log(Math.max(1e-8, random())))*
+    Math.cos(Math.PI*2*random());
+
+  // Independent aerosol footprints: irregular, directional pigment clouds,
+  // clustered grain, rare spatters and a very soft, wide overspray tail.
+  // Each tile has its own nozzle turbulence, so there is no repeating brush.
+  function buildNozzle() {
+      const stamp=makeCanvas(nozzleSize*fineScale,nozzleSize*fineScale);
+      const c=stamp.getContext("2d");
+      c.scale(fineScale,fineScale);
+      const mid=nozzleSize/2;
+      const angle=rnd(0,Math.PI*2);
+      const co=Math.cos(angle),si=Math.sin(angle);
+      const stretch=rnd(.76,1.27),spreadFactor=rnd(.85,1.24);
+      const hotX=rnd(-4,4),hotY=rnd(-4,4);
+      const clusters=Array.from({length:Math.floor(rnd(3,7))},()=>{
+        const theta=rnd(0,Math.PI*2),r=rnd(7,27);
+        return {x:Math.cos(theta)*r,y:Math.sin(theta)*r,
+          spread:rnd(1.7,5.2),density:rnd(.65,1.24)};
+      });
+      const mist=c.createRadialGradient(mid+hotX*.38,mid+hotY*.38,0,mid,mid,rnd(24,29));
+      // The wet centre is already loaded on the first pass. Grain takes
+      // over at the boundary, rather than a uniform soft-airbrush fade.
+      mist.addColorStop(0,"rgba(0,0,0,0.99)");
+      mist.addColorStop(.33,"rgba(0,0,0,0.97)");
+      mist.addColorStop(.49,"rgba(0,0,0,0.78)");
+      mist.addColorStop(.65,"rgba(0,0,0,0.36)");
+      mist.addColorStop(.82,"rgba(0,0,0,0.055)");
+      mist.addColorStop(1,"rgba(0,0,0,0)");
+      c.fillStyle=mist;
+      c.fillRect(0,0,nozzleSize,nozzleSize);
+      c.fillStyle="#000";
+      const count=Math.floor(rnd(1850,2450));
+      for(let n=0;n<count;n++){
+        const band=random();
+        let x,y,opacity=1;
+        if(band<.23){
+          // A patch of pigment that has arrived together as a small cloud.
+          const k=clusters[Math.floor(random()*clusters.length)];
+          x=k.x+gaussian()*k.spread;
+          y=k.y+gaussian()*k.spread;
+          opacity=k.density;
+        }else if(band<.89){
+          const spread=(band<.71?8.8:17)*spreadFactor;
+          x=hotX+gaussian()*spread*stretch;
+          y=hotY+gaussian()*spread/stretch;
+        }else{
+          // Long, sparse overspray tails. The rare outer fleck resembles
+          // a paint spatter rather than a regular circular mist boundary.
+          const t=rnd(0,Math.PI*2),radius=21+Math.pow(random(),1.75)*37;
+          x=Math.cos(t)*radius+gaussian()*2.1;
+          y=Math.sin(t)*radius+gaussian()*2.1;
+        }
+        const px=x*co-y*si,py=x*si+y*co;
+        const distance=Math.hypot(px,py);
+        if(distance>57.5)continue;
+        const grain=random();
+        const radius=grain<.020?rnd(1.15,2.05):grain<.12?rnd(.80,1.25):
+          grain<.40?rnd(.40,.82):rnd(.20,.46);
+        const falloff=Math.exp(-Math.pow(distance/36,2)*.72);
+        c.globalAlpha=Math.min(.99,rnd(.27,.99)*falloff*opacity);
+        c.beginPath();
+        c.ellipse(mid+px,mid+py,radius,radius*rnd(.55,1.35),rnd(0,Math.PI),0,Math.PI*2);
+        c.fill();
+      }
+      c.globalAlpha=1;
+      return stamp;
+  }
+
+  function readColor() {
+    return getComputedStyle(root).getPropertyValue("--logo-color").trim() || "#FF0000";
+  }
+  function tintBrush(stamp,color) {
+    const c=makeCanvas(stamp.width,stamp.height);
+    const ctx=c.getContext("2d");
+    ctx.drawImage(stamp,0,0);
+    ctx.globalCompositeOperation="source-in";
+    ctx.fillStyle=color;
+    ctx.fillRect(0,0,c.width,c.height);
+    return c;
+  }
+  function tintBrushes(color) {
+    tinted=brushes.map(stamp=>tintBrush(stamp,color));
+  }
+  function addNozzle() {
+    const stamp=buildNozzle();
+    brushes.push(stamp);
+    tinted.push(tintBrush(stamp,targetColor));
+  }
+
+  // A precise, non-interactive duplicate of the text stays aligned with
+  // the live DOM. The logo is hidden in this layer and retains its original
+  // layout footprint. It is never exposed to selection or assistive tech.
+  function setupReverseType(){
+    if(!content || typeof content.appendChild!=="function" ||
+      typeof CSS==="undefined" || !(CSS.supports("mask-image","linear-gradient(black,black)") ||
+      CSS.supports("-webkit-mask-image","linear-gradient(black,black)")))return;
+    const layer=document.createElement("div");
+    layer.className="paint-type-reverse";
+    layer.setAttribute("aria-hidden","true");
+    layer.inert=true;
+    for(const child of Array.from(content.children)){
+      const copy=child.cloneNode(true);
+      copy.removeAttribute("id");
+      for(const el of copy.querySelectorAll("[id]"))el.removeAttribute("id");
+      layer.appendChild(copy);
+    }
+    content.appendChild(layer);
+    reverseType=layer;
+  }
+  function reverseEnabled(){
+    const theme=root.dataset?.theme;
+    return !!reverseType && theme!=="light" && theme!=="dark";
+  }
+  function updateReverseType(){
+    reverseFrame=0;
+    if(!reverseType)return;
+    if(!reverseEnabled() || !hasPaint || !typeWidth || !typeHeight){
+      reverseType.style.visibility="hidden";
+      return;
+    }
+    // Render only the bounded region occupied by the portfolio's main
+    // block, not the full screen. The alpha of the permanent pigment
+    // tiles is the source of the mask, independent of their RGB tint.
+    const scale=Math.min(1.5,window.devicePixelRatio||1);
+    const w=Math.max(1,Math.ceil(typeWidth*scale)),h=Math.max(1,Math.ceil(typeHeight*scale));
+    if(!reverseMask)reverseMask=makeCanvas(w,h);
+    if(reverseMask.width!==w)reverseMask.width=w;
+    if(reverseMask.height!==h)reverseMask.height=h;
+    const ctx=reverseMask.getContext("2d",{alpha:true,willReadFrequently:true});
+    if(!ctx)return;
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,w,h);
+    const visible=drawTilesPixelAligned(ctx,0,0,typeWidth,typeHeight,w,h);
+    if(!visible){
+      reverseType.style.visibility="hidden";
+      return;
+    }
+    // Smooth, narrow threshold: dense paint reveals paper-colored type;
+    // very faint overspray leaves the original text entirely untouched.
+    const img=ctx.getImageData(0,0,w,h),data=img.data;
+    let any=false;
+    for(let i=3;i<data.length;i+=4){
+      const a=Math.max(0,Math.min(1,(data[i]/255-.36)/.24));
+      const v=Math.round(255*a*a*(3-2*a));
+      data[i]=v;
+      if(v)any=true;
+    }
+    if(!any){
+      reverseType.style.visibility="hidden";
+      return;
+    }
+    ctx.putImageData(img,0,0);
+    const url='url("'+reverseMask.toDataURL("image/png")+'")';
+    reverseType.style.maskImage=url;
+    reverseType.style.webkitMaskImage=url;
+    reverseType.style.visibility="visible";
+  }
+  function queueReverseType(){
+    if(!reverseType || reverseFrame)return;
+    if(!reverseEnabled()){
+      reverseType.style.visibility="hidden";
+      return;
+    }
+    reverseFrame=requestAnimationFrame(updateReverseType);
+  }
+  function pigmentTouchesType(left,top,right,bottom){
+    if(!reverseEnabled() || right<=0 || bottom<=0 || left>=typeWidth || top>=typeHeight)return;
+    queueReverseType();
+  }
+
+  // Every tile owns its permanent pigment coverage and is never resized.
+  // Offscreen tiles survive window shrinking and scroll changes unchanged.
+  function forTiles(left,top,right,bottom,fn){
+    for(let iy=Math.floor(top/tileSize);iy<=Math.floor(bottom/tileSize);iy++){
+      for(let ix=Math.floor(left/tileSize);ix<=Math.floor(right/tileSize);ix++){
+        const key=ix+","+iy;
+        let tile=tiles.get(key);
+        if(!tile){
+          const image=makeCanvas(tileSize*tileScale,tileSize*tileScale);
+          const ctx=image.getContext("2d",{alpha:true});
+          if(!ctx)continue;
+          const x=ix*tileSize,y=iy*tileSize;
+          ctx.setTransform(tileScale,0,0,tileScale,-x*tileScale,-y*tileScale);
+          tile={image,ctx,x,y};
+          tiles.set(key,tile);
+        }
+        fn(tile.ctx);
+      }
+    }
+    pigmentTouchesType(left,top,right,bottom);
+  }
+  // Composite adjacent tiles into exactly adjacent INTEGER device-pixel
+  // rectangles. The same rounded boundary is shared by both neighbours.
+  // Fractional device-pixel edges otherwise create thin translucent seams
+  // when repainting the mask during a palette change.
+  function drawTilesPixelAligned(ctx,left,top,w,h,pixelW,pixelH){
+    const sx=pixelW/w,sy=pixelH/h,right=left+w,bottom=top+h;
+    let visible=false;
+    ctx.setTransform(1,0,0,1,0,0);
+    for(const t of tiles.values()){
+      if(t.x+tileSize<=left || t.x>=right || t.y+tileSize<=top || t.y>=bottom)continue;
+      const x0=Math.round((t.x-left)*sx),x1=Math.round((t.x+tileSize-left)*sx);
+      const y0=Math.round((t.y-top)*sy),y1=Math.round((t.y+tileSize-top)*sy);
+      if(x1>x0 && y1>y0){
+        ctx.drawImage(t.image,x0,y0,x1-x0,y1-y0);
+        visible=true;
+      }
+    }
+    return visible;
+  }
+  function worldTransform(){
+    screen.setTransform(ratioX,0,0,ratioY,originX*ratioX,originY*ratioY);
+  }
+  function recolor(color) {
+    if(!ready)return;
+    screen.save();
+    screen.setTransform(1,0,0,1,0,0);
+    screen.globalAlpha=1;
+    screen.globalCompositeOperation="source-over";
+    screen.clearRect(0,0,canvas.width,canvas.height);
+    if(hasPaint){
+      drawTilesPixelAligned(screen,-originX,-originY,width,height,canvas.width,canvas.height);
+      screen.setTransform(1,0,0,1,0,0);
+      screen.globalCompositeOperation="source-in";
+      screen.fillStyle=color;
+      screen.fillRect(0,0,canvas.width,canvas.height);
+    }
+    screen.restore();
+    worldTransform();
+  }
+
+  function fitCanvas() {
+    const w=Math.max(1,root.clientWidth||window.innerWidth),h=Math.max(1,root.clientHeight||window.innerHeight);
+    const rect=content?content.getBoundingClientRect():{left:0,top:0};
+    const x=rect.left,y=rect.top;
+    const tw=rect.width||0,th=rect.height||0;
+    if(typeWidth!==tw || typeHeight!==th){
+      typeWidth=tw;typeHeight=th;
+      queueReverseType();
+    }
+    const scrollY=window.scrollY||0;
+    const pageHeight=Math.max(h,root.scrollHeight||0,document.body?.scrollHeight||0);
+    worldBottom=pageHeight-(y+scrollY);
+    const ratio=Math.min(window.devicePixelRatio||1,2,Math.sqrt(6000000/(w*h)));
+    const bw=Math.max(1,Math.round(w*ratio)),bh=Math.max(1,Math.round(h*ratio));
+    const sizeChanged=!ready || width!==w || height!==h || canvas.width!==bw || canvas.height!==bh;
+    const moved=!ready || originX!==x || originY!==y;
+    if(!sizeChanged && !moved)return;
+    width=w;height=h;ratioX=bw/w;ratioY=bh/h;originX=x;originY=y;
+    if(sizeChanged){
+      canvas.width=bw;canvas.height=bh;
+    }
+    ready=true;
+    worldTransform();
+    recolor(targetColor);
+  }
+  function prepare() {
+    if(ready)return;
+    targetColor=readColor();
+    // A small ready-to-use atlas is created before pointer interaction.
+    // Avoid constructing all 36 textures on the first mouse-down.
+    for(let i=0;i<3;i++)addNozzle();
+    fitCanvas();
+  }
+  function warmNozzles(){
+    if(warmScheduled || active || brushes.length>=36)return;
+    const work=(deadline)=>{
+      warmScheduled=false;
+      if(active)return;
+      let n=0;
+      while(brushes.length<36 && n<2 && (!n || !deadline || deadline.timeRemaining()>6)){
+        addNozzle();
+        n++;
+      }
+      warmNozzles();
+    };
+    if(typeof window.requestIdleCallback==="function"){
+      warmScheduled=true;
+      window.requestIdleCallback(work,{timeout:160});
+    }else if(typeof window.setTimeout==="function"){
+      warmScheduled=true;
+      window.setTimeout(()=>work(null),24);
+    }
+  }
+
+  // Overspray is accumulated, never animated or faded out while idle.
+  function deposit(x,y,strength) {
+    if(!ready || !tinted.length)return;
+    const i=Math.floor(random()*brushes.length);
+    // Slowly evolving output and width, with smaller random differences
+    // from one pulse to the next. No perfectly stamped circular footprints.
+    const flow=active?active.flow:1,spread=active?active.spread:1;
+    const size=nozzleSize*brushScale*spread*rnd(.83,1.17);
+    const cx=x+((active?active.biasX:0)+gaussian()*1.45)*brushScale;
+    const cy=y+((active?active.biasY:0)+gaussian()*1.45)*brushScale;
+    const left=cx-size/2,top=cy-size/2;
+    // Real aerosol output breathes slightly along a pass rather than
+    // producing equal opacity at every stamp. Two independent, smoothly
+    // varying signals change pigment coverage without changing nozzle size.
+    // At the core overlapping particles still build to a solid color.
+    let output=flow*rnd(.92,1.30);
+    if(active){
+      const stroke=active;
+      if(stroke.depositX!==null){
+        stroke.depositDistance+=Math.hypot(x-stroke.depositX,y-stroke.depositY);
+      }
+      stroke.depositX=x;stroke.depositY=y;
+      if(stroke.moving){
+        const pos=stroke.depositDistance;
+        const broad=runNoise(pos/stroke.densityScale,stroke.densitySeed,true);
+        const fine=runNoise(pos/8.5,stroke.densitySeed+43,true);
+        const density=stroke.densityBase+.14*broad+.045*fine;
+        output=density*(1+(flow-1)*.40)*rnd(.93,1.09);
+      }
+    }
+    const a=Math.max(0,Math.min(1,strength*output));
+    forTiles(left,top,left+size,top+size,ctx=>{
+      ctx.globalAlpha=a;
+      ctx.drawImage(brushes[i],left,top,size,size);
+      ctx.globalAlpha=1;
+    });
+    screen.globalAlpha=a;
+    screen.drawImage(tinted[i],left,top,size,size);
+    screen.globalAlpha=1;
+    hasPaint=true;
+    addWetness(x,y,a);
+  }
+
+  // The wetness field tracks actual overlapping pigment footprints. A
+  // concentrated spray feeds an individual run for as long as its nozzle
+  // remains over the same patch; loaded moving strokes shed occasional drops.
+  const wetCell=12*brushScale, runoffThreshold=5.2, feedRadius=7.5*brushScale;
+  const wetness=new Map(), drips=[], recentRuns=[];
+  let dripFrame=0;
+  const wetKey=(x,y)=>x+","+y;
+  function wetCellAt(ix,iy){
+    const key=wetKey(ix,iy);
+    let cell=wetness.get(key);
+    if(!cell){cell={dose:0,next:runoffThreshold};wetness.set(key,cell);}
+    return cell;
+  }
+
+  function releaseRun(run,now){
+    if(!run || run.releaseTime!==null)return;
+    run.releaseTime=now;
+    run.releaseSpeed=run.speed;
+  }
+  function releaseFeedIfMoved(now){
+    if(!active || !active.fedRun)return;
+    const run=active.fedRun;
+    if(Math.hypot(active.x-run.originX,active.y-run.originY)>feedRadius){
+      releaseRun(run,now);
+      active.fedRun=null;
+    }
+  }
+
+  // Mixed gap sizes produce small neighbouring clusters and open spaces.
+  // Keep the overall drip frequency similar to the original, but remove
+  // the appearance of evenly distributed marks along the stroke.
+  function nextRunGap(){
+    const p=random();
+    return p<.27?rnd(8,19):p<.67?rnd(54,141):rnd(171,324);
+  }
+  function addWetness(x,y,strength){
+    const ix=Math.floor(x/wetCell),iy=Math.floor(y/wetCell);
+    const falloff=2*Math.pow(10.8*brushScale,2);
+    for(let dy=-2;dy<=2;dy++) for(let dx=-2;dx<=2;dx++){
+      const gx=ix+dx,gy=iy+dy,px=(gx+.5)*wetCell,py=(gy+.5)*wetCell;
+      const d2=(x-px)*(x-px)+(y-py)*(y-py);
+      if(d2>625*brushScale*brushScale)continue;
+      wetCellAt(gx,gy).dose+=strength*Math.exp(-d2/falloff);
+    }
+    if(!active || !active.started)return;
+    const cell=wetCellAt(ix,iy),now=performance.now();
+    // A moving stroke has enough pigment to drip. Space these by variable
+    // distance along the stroke, not by a repeating timer or fixed grid.
+    const moving=active.moving;
+    if(moving){
+      if(active.travelSinceRun<active.nextRunDistance || cell.dose<2.0 || drips.length>=24)return;
+    }else{
+      if(active.fedRun && active.fedRun.releaseTime===null &&
+        Math.hypot(active.x-active.fedRun.originX,active.y-active.fedRun.originY)<=feedRadius)return;
+      if(cell.dose<cell.next || drips.length>=24)return;
+    }
+    while(recentRuns.length && now-recentRuns[0].time>950)recentRuns.shift();
+    if(recentRuns.some(run=>Math.hypot(run.x-x,run.y-y)<(moving?5:24*brushScale)))return;
+    const excess=Math.min(1,Math.max(0,(cell.dose-runoffThreshold)/24));
+    const startX=x+rnd(-5.5,5.5)*brushScale,startY=y+rnd(10,15)*brushScale;
+    if(startY>worldBottom-3)return;
+    // Vary the character of each drip independently of its length.
+    // Most pathways are relatively straight, with irregular small kinks;
+    // a smaller proportion twist more noticeably.
+    const shape=random();
+    const straight=shape<.42, gentle=shape>=.42 && shape<.82;
+    const lengthType=random();
+    const runoffTime=lengthType<.28?rnd(170,390):lengthType<.67?rnd(420,860):
+      lengthType<.90?rnd(950,1350):rnd(1450,1850);
+    const run={originX:x,originY:y,x:startX,y:startY,stroke:active.stroke,
+      distance:0,speed:moving?rnd(65,140):rnd(42,55),
+      maxSpeed:rnd(82,115)+excess*12,
+      acceleration:rnd(100,155),
+      weight:rnd(2.24,2.46),
+      wobble:straight?rnd(.05,.28):gentle?rnd(.28,.77):rnd(.85,1.45),
+      drift:straight?rnd(-.65,.65):gentle?rnd(-1.1,1.1):rnd(-1.6,1.6),
+      curveScale:straight?rnd(14,34):gentle?rnd(8,19):rnd(4,11),
+      jagged:straight?rnd(.12,.38):gentle?rnd(.16,.45):rnd(.20,.63),
+      jagScale:rnd(2.1,5.8),curveSeed:rnd(0,10000),jagSeed:rnd(0,10000),
+      lastTime:now,lastX:startX,lastY:startY,releaseTime:null,releaseSpeed:0,
+      settleTime:moving?runoffTime:rnd(260,380),finished:false};
+    drips.push(run);
+    if(moving){
+      // The remaining wet paint keeps running for a short time after the
+      // nozzle passes. A stationary hold still feeds its own continuous run.
+      releaseRun(run,now);
+      active.travelSinceRun=0;
+      active.nextRunDistance=nextRunGap();
+    }else{
+      active.fedRun=run;
+    }
+    recentRuns.push({x,y,time:now});
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      const neighbour=wetCellAt(ix+dx,iy+dy);
+      neighbour.next=Math.max(neighbour.next,neighbour.dose+(dx===0&&dy===0?14:9));
+    }
+    if(!dripFrame)dripFrame=requestAnimationFrame(runoffTick);
+  }
+
+  // Gravity pulls a very narrow stream from an irregular wet edge.
+  // Feed length is not capped: the run continues until the mouse moves,
+  // the user releases, or its tip reaches the page's bottom.
+  // Seeded non-periodic value noise so the runoff never looks like
+  // identical sine waves. Linear interpolation gives small angular kinks;
+  // the slower smooth channel creates occasional gentle deviations.
+  function runNoise(p,seed,smooth){
+    const i=Math.floor(p),t=p-i;
+    const hash=n=>{
+      const h=Math.sin(n*127.1+seed*311.7)*43758.5453123;
+      return 2*(h-Math.floor(h))-1;
+    };
+    const u=smooth?t*t*(3-2*t):t;
+    return hash(i)+(hash(i+1)-hash(i))*u;
+  }
+  function runPoint(run,distance){
+    const fade=1-Math.exp(-distance/5);
+    const bend=runNoise(distance/run.curveScale,run.curveSeed,true);
+    const kink=runNoise(distance/run.jagScale,run.jagSeed,false);
+    const local=0.4+.6*(runNoise(distance/11,run.jagSeed+31,true)+1)/2;
+    return {x:run.x+run.drift*(1-Math.exp(-distance/32))+
+      fade*(run.wobble*bend+run.jagged*kink*local),y:run.y+distance};
+  }
+  function paintRunSegment(ctx,color,x1,y1,x2,y2,w){
+    ctx.save();
+    ctx.strokeStyle=color;
+    ctx.lineCap="round";
+    ctx.lineJoin="round";
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);
+    ctx.lineWidth=w+1.0;ctx.globalAlpha=.15;ctx.stroke();
+    ctx.lineWidth=w;ctx.globalAlpha=.93;ctx.stroke();
+    ctx.restore();
+  }
+  function paintEndDrop(ctx,color,x,y,w){
+    ctx.save();ctx.fillStyle=color;
+    ctx.beginPath();ctx.ellipse(x,y,w*.67,w*1.05,.035,0,Math.PI*2);
+    ctx.globalAlpha=.93;ctx.fill();
+    ctx.restore();
+  }
+  function runoffTick(now){
+    dripFrame=0;
+    if(!ready)return;
+    for(let i=drips.length-1;i>=0;i--){
+      const run=drips[i];
+      const dt=Math.max(0,Math.min(.05,(now-run.lastTime)/1000));
+      run.lastTime=now;
+      const feed=run.releaseTime===null && active && active.started &&
+        active.stroke===run.stroke &&
+        Math.hypot(active.x-run.originX,active.y-run.originY)<=feedRadius;
+      if(!feed)releaseRun(run,now);
+      let end=false;
+      if(feed)run.speed=Math.min(run.maxSpeed,run.speed+run.acceleration*dt);
+      else{
+        const t=Math.min(1,Math.max(0,(now-run.releaseTime)/run.settleTime));
+        run.speed=run.releaseSpeed*Math.pow(1-t,2.4);
+        end=t>=1;
+      }
+      const target=Math.min(Math.max(run.distance,worldBottom-run.y-1),run.distance+run.speed*dt);
+      const delta=target-run.distance;
+      if(delta>0){
+        const n=Math.max(1,Math.ceil(delta/1.25)),initial=run.distance;
+        for(let j=1;j<=n;j++){
+          const d=initial+delta*j/n,point=runPoint(run,d);
+          // Barely perceptible variation in width from run to run.
+          const thickness=run.weight;
+          const pad=thickness+2;
+          forTiles(Math.min(run.lastX,point.x)-pad,Math.min(run.lastY,point.y)-pad,
+            Math.max(run.lastX,point.x)+pad,Math.max(run.lastY,point.y)+pad,
+            ctx=>paintRunSegment(ctx,"#000",run.lastX,run.lastY,point.x,point.y,thickness));
+          paintRunSegment(screen,targetColor,run.lastX,run.lastY,point.x,point.y,thickness);
+          run.lastX=point.x;run.lastY=point.y;
+        }
+        run.distance=target;
+      }
+      if(run.lastY>=worldBottom-1)end=true;
+      if(end){
+        const pad=run.weight*2;
+        forTiles(run.lastX-pad,run.lastY-pad,run.lastX+pad,run.lastY+pad,
+          ctx=>paintEndDrop(ctx,"#000",run.lastX,run.lastY,run.weight));
+        paintEndDrop(screen,targetColor,run.lastX,run.lastY,run.weight);
+        run.finished=true;
+        drips.splice(i,1);
+      }
+    }
+    if(drips.length)dripFrame=requestAnimationFrame(runoffTick);
+  }
+
+  // Follow the logo's existing 280ms color transition when the user switches
+  // palettes. No animation runs unless the pigment is being used or recolored.
+  const observer=new MutationObserver(()=>{
+    if(!ready)return;
+    queueReverseType();
+    const color=readColor();
+    if(color===targetColor)return;
+    targetColor=color;
+    tintBrushes(color);
+    if(tintFrame){cancelAnimationFrame(tintFrame);tintFrame=0;}
+    if(!hasPaint)return;
+    if(reducedMotion.matches || !logo){recolor(color);return;}
+    const start=performance.now();
+    const follow=(now)=>{
+      const intermediate=getComputedStyle(logo).backgroundColor;
+      recolor(intermediate || targetColor);
+      if(now-start<300)tintFrame=requestAnimationFrame(follow);
+      else{recolor(targetColor);tintFrame=0;}
+    };
+    tintFrame=requestAnimationFrame(follow);
+  });
+  observer.observe(root,{attributes:true,attributeFilter:["data-theme"]});
+
+  // Queue the exact pointer trajectory, including high-frequency hardware
+  // samples exposed by Chromium. Never connect only the latest cursor
+  // position to the previous animation frame (that cuts corners).
+  function queueSample(a,p){
+    const x=p.clientX-originX,y=p.clientY-originY;
+    if(!Number.isFinite(x)||!Number.isFinite(y))return;
+    const pressure=p.pointerType==="pen"?Math.max(.25,p.pressure||.5):a.pressure;
+    const d=Math.hypot(x-a.x,y-a.y);
+    a.pressure=pressure;
+    if(d<.0001)return;
+    a.motion+=d;
+    if(a.motion>=1.5)a.dragged=true;
+    a.x=x;a.y=y;
+    a.points.push({x,y,pressure});
+  }
+  function queueEvent(a,event){
+    const samples=typeof event.getCoalescedEvents==="function"?event.getCoalescedEvents():[];
+    for(const p of samples)queueSample(a,p);
+    queueSample(a,event);
+  }
+  function tick(now,reschedule=true) {
+    frame=0;
+    if(!active)return;
+    const a=active;
+    if(!a.started){
+      if(now-a.downTime<holdDelay && !a.dragged){
+        if(reschedule)frame=requestAnimationFrame(tick);
+        return;
+      }
+      prepare();
+      a.started=true;a.lastTime=now-16.7;
+      root.classList.add("is-spraying");
+      a.lastX=a.startX;a.lastY=a.startY;
+      deposit(a.startX,a.startY,.99*a.pressure);
+    }
+    const dt=Math.min(34,Math.max(4,now-a.lastTime));
+    // A nozzle sputters and breathes organically; ease between random
+    // states instead of changing the whole mark sharply every frame.
+    if(now>=a.nextPulse){
+      a.targetFlow=rnd(.70,1.27);
+      a.targetSpread=rnd(.79,1.25);
+      a.targetBiasX=rnd(-2.8,2.8);a.targetBiasY=rnd(-2.8,2.8);
+      a.nextPulse=now+rnd(55,180);
+    }
+    const ease=1-Math.exp(-dt/65);
+    a.flow+=(a.targetFlow-a.flow)*ease;
+    a.spread+=(a.targetSpread-a.spread)*ease;
+    a.biasX+=(a.targetBiasX-a.biasX)*ease;
+    a.biasY+=(a.targetBiasY-a.biasY)*ease;
+    // Process all recorded samples before the next frame. Sample each
+    // segment along its length, not the straight chord between frames.
+    const points=a.points.splice(0);
+    let length=0,px=a.lastX,py=a.lastY;
+    for(const p of points){length+=Math.hypot(p.x-px,p.y-py);px=p.x;py=p.y;}
+    a.moving=length>1.3;
+    if(a.moving){
+      for(const p of points){
+        const dx=p.x-a.lastX,dy=p.y-a.lastY,distance=Math.hypot(dx,dy);
+        if(distance<.0001)continue;
+        // Retain distance-based deposition, even with hundreds of pointer
+        // samples per second. Carry fractional spacing across segments.
+        let at=spacing-a.carry;
+        while(at<=distance+1e-6){
+          const f=Math.min(1,at/distance);
+          a.travelSinceRun+=spacing;
+          deposit(a.lastX+dx*f,a.lastY+dy*f,.96*p.pressure);
+          at+=spacing;
+        }
+        const previousCarry=a.carry;
+        a.carry=(previousCarry+distance)%spacing;
+        // Distance traveled since the last stamp is included on the next
+        // segment, so small coalesced samples don't create extra marks.
+        a.lastX=p.x;a.lastY=p.y;
+      }
+      // Put the leading edge under the cursor on every displayed frame,
+      // even if the residual arc length is shorter than one spacing unit.
+      if(a.carry>spacing*.42){
+        a.travelSinceRun+=a.carry;
+        deposit(a.lastX,a.lastY,.96*a.pressure);
+        a.carry=0;
+      }
+    }else{
+      a.lastX=a.x;a.lastY=a.y;a.carry=0;
+      deposit(a.x,a.y,Math.min(.99,.94*(dt/16.7))*a.pressure);
+    }
+    a.lastTime=now;
+    if(reschedule)frame=requestAnimationFrame(tick);
+  }
+
+  function stop() {
+    if(active && active.fedRun)releaseRun(active.fedRun,performance.now());
+    active=null;
+    root.classList.remove("is-spraying");
+    if(frame){cancelAnimationFrame(frame);frame=0;}
+    warmNozzles();
+  }
+  window.addEventListener("pointerdown",(event)=>{
+    if(active || event.button!==0 || event.isPrimary===false)return;
+    // On touch-only devices a one-finger gesture paints, not scrolls.
+    // Preserve actual taps on links and the logo; retain desktop text selection.
+    const touch=event.pointerType==="touch";
+    if(touch && !touchMode.matches)return;
+    if(!touch && event.pointerType!=="mouse" && event.pointerType!=="pen")return;
+    const el=event.target;
+    if(el && typeof el.closest==="function" && el.closest(touch?touchExclusions:paintExclusions))return;
+    if(event.clientX<0 || event.clientY<0 || event.clientX>=window.innerWidth || event.clientY>=window.innerHeight)return;
+    event.preventDefault();
+    fitCanvas();
+    const x=event.clientX-originX,y=event.clientY-originY;
+    active={id:event.pointerId,stroke:++strokeSerial,fedRun:null,startX:x,startY:y,x,y,lastX:x,lastY:y,
+      pressure:event.pointerType==="pen"?Math.max(.25,event.pressure||.5):1,
+      downTime:performance.now(),started:false,lastTime:0,
+      flow:1,spread:1,biasX:0,biasY:0,targetFlow:1,targetSpread:1,
+      targetBiasX:0,targetBiasY:0,nextPulse:0,
+      moving:false,travelSinceRun:0,nextRunDistance:rnd(39,134),
+      points:[],motion:0,dragged:false,carry:0,
+      densityBase:rnd(.91,1.01),densitySeed:rnd(0,10000),
+      densityScale:rnd(24,55),depositDistance:0,depositX:null,depositY:null};
+    frame=requestAnimationFrame(tick);
+  },{passive:false});
+  window.addEventListener("pointermove",(event)=>{
+    if(!active || event.pointerId!==active.id)return;
+    if(event.pointerType!=="touch" && !(event.buttons&1)){stop();return;}
+    queueEvent(active,event);
+    releaseFeedIfMoved(performance.now());
+  },{passive:true});
+  window.addEventListener("pointerup",event=>{
+    if(!active || event.pointerId!==active.id)return;
+    // Flush the complete queued path, even if a fast circle returns to
+    // its starting position before the browser's next animation frame.
+    queueEvent(active,event);
+    if(active.points.length && (active.started || active.dragged)){
+      if(frame){cancelAnimationFrame(frame);frame=0;}
+      tick(performance.now(),false);
+    }
+    stop();
+  });
+  window.addEventListener("pointercancel",event=>{if(active && event.pointerId===active.id)stop();});
+  window.addEventListener("blur",stop);
+  window.addEventListener("pointerout",event=>{if(active && event.relatedTarget===null)stop();});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)stop();});
+  function scheduleGeometry(){
+    if(!ready || resizeFrame)return;
+    resizeFrame=requestAnimationFrame(()=>{
+      resizeFrame=0;
+      fitCanvas();
+    });
+  }
+  function onViewportChange(){
+    // Moving the viewport is not a painting gesture.
+    if(active)stop();
+    scheduleGeometry();
+  }
+  window.addEventListener("resize",onViewportChange,{passive:true});
+  window.addEventListener("scroll",onViewportChange,{passive:true});
+  if(content && typeof ResizeObserver==="function"){
+    const geometryObserver=new ResizeObserver(scheduleGeometry);
+    geometryObserver.observe(content);
+    if(document.body)geometryObserver.observe(document.body);
+  }
+  if(document.fonts?.ready)document.fonts.ready.then(scheduleGeometry);
+  // Ready before the first stroke. The remaining atlas textures are
+  // generated in small background batches, suspended while painting.
+  setupReverseType();
+  prepare();
+  warmNozzles();
+})();
 </script>
 </body>
 </html>

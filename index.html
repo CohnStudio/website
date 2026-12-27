@@ -167,6 +167,9 @@ main{z-index:1}
    It uses the current palette's paper color, not a new accent or outline. */
 .paint-type-reverse{position:absolute;inset:0;display:flex;flex-direction:column;gap:inherit;z-index:1;pointer-events:none;visibility:hidden;color:var(--paper);mask-size:100% 100%;mask-repeat:no-repeat;mask-mode:alpha;-webkit-mask-size:100% 100%;-webkit-mask-repeat:no-repeat}
 .paint-type-reverse *{pointer-events:none}
+/* Mobile Safari: a persistent canvas composites the reversed glyphs
+   directly; no repeatedly decoded CSS mask images during touch input. */
+.paint-type-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:1;pointer-events:none;visibility:hidden}
 .paint-type-reverse h1{visibility:hidden}
 .paint-type-reverse h2,.paint-type-reverse a{color:inherit}
 html[data-theme="light"] .paint-type-reverse,html[data-theme="dark"] .paint-type-reverse{visibility:hidden!important}
@@ -248,6 +251,7 @@ setTheme(0);
   let active=null, frame=0, tintFrame=0, resizeFrame=0, strokeSerial=0;
   let warmScheduled=false;
   let reverseType=null,reverseMask=null,reverseFrame=0,typeWidth=0,typeHeight=0;
+  let mobileTypeCanvas=null,glyphMask=null,glyphDirty=true;
 
   const makeCanvas = (w,h) => {
     const c = document.createElement("canvas");
@@ -350,8 +354,18 @@ setTheme(0);
   // the live DOM. The logo is hidden in this layer and retains its original
   // layout footprint. It is never exposed to selection or assistive tech.
   function setupReverseType(){
-    if(!content || typeof content.appendChild!=="function" ||
-      typeof CSS==="undefined" || !(CSS.supports("mask-image","linear-gradient(black,black)") ||
+    if(!content || typeof content.appendChild!=="function")return;
+    if(touchMode.matches){
+      // Mobile uses a persistent overlay canvas. Original semantic text and
+      // links stay in the DOM; the canvas contains only the reversed glyphs.
+      mobileTypeCanvas=makeCanvas(1,1);
+      mobileTypeCanvas.className="paint-type-canvas";
+      mobileTypeCanvas.setAttribute("aria-hidden","true");
+      content.appendChild(mobileTypeCanvas);
+      reverseType=mobileTypeCanvas;
+      return;
+    }
+    if(typeof CSS==="undefined" || !(CSS.supports("mask-image","linear-gradient(black,black)") ||
       CSS.supports("-webkit-mask-image","linear-gradient(black,black)")))return;
     const layer=document.createElement("div");
     layer.className="paint-type-reverse";
@@ -370,6 +384,100 @@ setTheme(0);
     const theme=root.dataset?.theme;
     return !!reverseType && theme!=="light" && theme!=="dark";
   }
+  function mobileFont(style){
+    return [style.fontStyle||"normal",style.fontWeight||"400",style.fontSize,style.fontFamily].join(" ");
+  }
+  // Measure the browser's actual font baseline using a zero-height inline
+  // marker next to a DOM text range; this avoids guessing from line height.
+  function fontBaselineOffset(style){
+    const probe=document.createElement("span");
+    probe.style.cssText="position:absolute;visibility:hidden;pointer-events:none;white-space:nowrap;left:0;top:0";
+    for(const key of ["fontStyle","fontWeight","fontSize","fontFamily","lineHeight","letterSpacing"]){
+      probe.style[key]=style[key];
+    }
+    const sample=document.createTextNode("H");
+    const marker=document.createElement("span");
+    marker.style.cssText="display:inline-block;width:0;height:0;vertical-align:baseline";
+    probe.appendChild(sample);probe.appendChild(marker);document.body.appendChild(probe);
+    const range=document.createRange();
+    range.selectNodeContents(sample);
+    const offset=marker.getBoundingClientRect().top-range.getBoundingClientRect().top;
+    probe.remove();
+    return offset;
+  }
+  function buildMobileGlyphMask(){
+    if(!mobileTypeCanvas || !typeWidth || !typeHeight)return false;
+    const scale=Math.min(3,window.devicePixelRatio||1);
+    const w=Math.max(1,Math.ceil(typeWidth*scale)),h=Math.max(1,Math.ceil(typeHeight*scale));
+    if(!glyphDirty && glyphMask && glyphMask.width===w && glyphMask.height===h)return true;
+    if(!glyphMask)glyphMask=makeCanvas(w,h);
+    glyphMask.width=w;glyphMask.height=h;
+    const g=glyphMask.getContext("2d",{alpha:true});
+    if(!g)return false;
+    g.setTransform(w/typeWidth,0,0,h/typeHeight,0,0);
+    g.fillStyle="#000";
+    g.textAlign="left";
+    g.textBaseline="alphabetic";
+    const mainRect=content.getBoundingClientRect();
+    const baselines=new Map();
+    const range=document.createRange();
+    // Read actual per-glyph DOM rectangles, including the site's letter
+    // spacing and line breaks, rather than approximating text wrapping.
+    for(const el of content.querySelectorAll("section p,section h2,footer a")){
+      const style=getComputedStyle(el),font=mobileFont(style);
+      const key=font+"|"+style.lineHeight+"|"+style.letterSpacing;
+      if(!baselines.has(key))baselines.set(key,fontBaselineOffset(style));
+      const baseline=baselines.get(key);
+      g.font=font;
+      const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        let offset=0;
+        for(const ch of Array.from(node.nodeValue||"")){
+          const end=offset+ch.length;
+          if(!/\s/u.test(ch)){
+            range.setStart(node,offset);range.setEnd(node,end);
+            const r=range.getBoundingClientRect();
+            if(r.width>0 && r.height>0)g.fillText(ch,r.left-mainRect.left,r.top-mainRect.top+baseline);
+          }
+          offset=end;
+        }
+      }
+      // Match the actual underlined link geometry without touching the
+      // interactive original link or introducing a different color.
+      if(el.tagName==="A"){
+        range.selectNodeContents(el);
+        const fs=parseFloat(style.fontSize)||11;
+        const underlineOffset=style.textUnderlineOffset==="auto"?fs*.21:parseFloat(style.textUnderlineOffset)||fs*.21;
+        const thickness=style.textDecorationThickness==="auto"?Math.max(.7,fs*.07):parseFloat(style.textDecorationThickness)||Math.max(.7,fs*.07);
+        for(const r of range.getClientRects()){
+          if(r.width>0)g.fillRect(r.left-mainRect.left,r.top-mainRect.top+baseline+underlineOffset,r.width,thickness);
+        }
+      }
+    }
+    if(mobileTypeCanvas.width!==w)mobileTypeCanvas.width=w;
+    if(mobileTypeCanvas.height!==h)mobileTypeCanvas.height=h;
+    glyphDirty=false;
+    return true;
+  }
+  function paintMobileReverse(){
+    if(!buildMobileGlyphMask())return;
+    const ctx=mobileTypeCanvas.getContext("2d",{alpha:true});
+    if(!ctx)return;
+    const w=mobileTypeCanvas.width,h=mobileTypeCanvas.height;
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.globalCompositeOperation="source-over";
+    ctx.clearRect(0,0,w,h);
+    // Tint the cached glyph silhouette with the exact palette paper color,
+    // then intersect it with the persistent pigment mask in the same frame.
+    ctx.drawImage(glyphMask,0,0);
+    ctx.globalCompositeOperation="source-in";
+    ctx.fillStyle=getComputedStyle(root).getPropertyValue("--paper").trim()||"#FFFFFF";
+    ctx.fillRect(0,0,w,h);
+    ctx.globalCompositeOperation="destination-in";
+    ctx.drawImage(reverseMask,0,0,w,h);
+    ctx.globalCompositeOperation="source-over";
+    mobileTypeCanvas.style.visibility="visible";
+  }
   function updateReverseType(){
     reverseFrame=0;
     if(!reverseType)return;
@@ -380,7 +488,7 @@ setTheme(0);
     // Render only the bounded region occupied by the portfolio's main
     // block, not the full screen. The alpha of the permanent pigment
     // tiles is the source of the mask, independent of their RGB tint.
-    const scale=Math.min(1.5,window.devicePixelRatio||1);
+    const scale=Math.min(mobileTypeCanvas?1.25:1.5,window.devicePixelRatio||1);
     const w=Math.max(1,Math.ceil(typeWidth*scale)),h=Math.max(1,Math.ceil(typeHeight*scale));
     if(!reverseMask)reverseMask=makeCanvas(w,h);
     if(reverseMask.width!==w)reverseMask.width=w;
@@ -409,6 +517,10 @@ setTheme(0);
       return;
     }
     ctx.putImageData(img,0,0);
+    if(mobileTypeCanvas){
+      paintMobileReverse();
+      return;
+    }
     const url='url("'+reverseMask.toDataURL("image/png")+'")';
     reverseType.style.maskImage=url;
     reverseType.style.webkitMaskImage=url;
@@ -494,7 +606,7 @@ setTheme(0);
     const x=rect.left,y=rect.top;
     const tw=rect.width||0,th=rect.height||0;
     if(typeWidth!==tw || typeHeight!==th){
-      typeWidth=tw;typeHeight=th;
+      typeWidth=tw;typeHeight=th;glyphDirty=true;
       queueReverseType();
     }
     const scrollY=window.scrollY||0;
@@ -954,11 +1066,18 @@ setTheme(0);
     geometryObserver.observe(content);
     if(document.body)geometryObserver.observe(document.body);
   }
-  if(document.fonts?.ready)document.fonts.ready.then(scheduleGeometry);
+  if(document.fonts?.ready)document.fonts.ready.then(()=>{
+    glyphDirty=true;
+    scheduleGeometry();
+    queueReverseType();
+  });
   // Ready before the first stroke. The remaining atlas textures are
   // generated in small background batches, suspended while painting.
   setupReverseType();
   prepare();
+  if(mobileTypeCanvas && document.fonts?.ready){
+    document.fonts.ready.then(()=>{if(!active)buildMobileGlyphMask();});
+  }
   warmNozzles();
 })();
 </script>

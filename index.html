@@ -162,6 +162,8 @@ button:focus-visible,a:focus-visible{outline:1px solid currentColor;outline-offs
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
 /* The aerosol layer stays behind the type, logo and links. */
 #spray-layer{position:fixed;inset:0;display:block;width:100%;height:100%;pointer-events:none;z-index:0}
+#spray-tail{display:none;position:fixed;pointer-events:none;z-index:0}
+
 main{z-index:1}
 /* An exact duplicate of the type is revealed ONLY by the pigment mask.
    It uses the current palette's paper color, not a new accent or outline. */
@@ -178,6 +180,7 @@ html.is-spraying,html.is-spraying *{cursor:crosshair!important;-webkit-user-sele
 </head>
 <body>
 <canvas id="spray-layer" aria-hidden="true"></canvas>
+<canvas id="spray-tail" aria-hidden="true"></canvas>
 <main>
  <h1><button id="signature" class="signature" type="button" draggable="false" aria-label="jcnvx.com logo. Cycle color scheme. Scheme 1 of 12">
  <span class="logo-mark" aria-hidden="true" draggable="false"></span></button></h1>
@@ -240,6 +243,16 @@ setTheme(0);
   const spacing = 4.2*brushScale;
   const paintExclusions = "a,button,input,textarea,select,label,p,h2,[contenteditable]";
   const touchExclusions = "a,button,input,textarea,select,label,[contenteditable]";
+  // Width relative to the existing nozzle diameter; lengths are measured
+  // in nozzle diameters, so mobile retains the exact existing smaller scale.
+  const loadedProfile={name:"Loaded → loaded",start:1.31,end:1.32,inRange:.46,outRange:.46};
+  const previewCanvas=document.getElementById("spray-tail");
+  const previewCtx=previewCanvas.getContext("2d",{alpha:true});
+  let previewBounds=null;
+  const nozzleDiameter=nozzleSize*brushScale;
+  const clamp01=x=>Math.max(0,Math.min(1,x));
+  const smooth=x=>{x=clamp01(x);return x*x*(3-2*x);};
+  const blend=(a,b,t)=>a+(b-a)*t;
 
   // Permanent paint is stored in fixed-resolution world-space tiles.
   // The origin is the portfolio's content, not the browser viewport.
@@ -497,7 +510,17 @@ setTheme(0);
     if(!ctx)return;
     ctx.setTransform(1,0,0,1,0,0);
     ctx.clearRect(0,0,w,h);
-    const visible=drawTilesPixelAligned(ctx,0,0,typeWidth,typeHeight,w,h);
+    let visible=drawTilesPixelAligned(ctx,0,0,typeWidth,typeHeight,w,h);
+    // The live, provisional stroke tip has the same pigment mask as the
+    // committed paint, so text reversal follows it on desktop AND touch.
+    if(previewBounds){
+      const b=previewBounds;
+      if(b.left<typeWidth && b.top<typeHeight && b.right>0 && b.bottom>0){
+        const x0=Math.round(b.left*w/typeWidth),x1=Math.round(b.right*w/typeWidth);
+        const y0=Math.round(b.top*h/typeHeight),y1=Math.round(b.bottom*h/typeHeight);
+        if(x1>x0 && y1>y0){ctx.drawImage(previewCanvas,x0,y0,x1-x0,y1-y0);visible=true;}
+      }
+    }
     if(!visible){
       reverseType.style.visibility="hidden";
       return;
@@ -654,6 +677,84 @@ setTheme(0);
     }
   }
 
+  // Store the generated grain and opacity once per deposit, then draw that
+  // exact footprint at its profile width. No texture regeneration/flicker.
+  function paintStamp(s,size){
+    const left=s.cx-size/2,top=s.cy-size/2;
+    forTiles(left,top,left+size,top+size,ctx=>{
+      ctx.globalAlpha=s.alpha;
+      ctx.drawImage(brushes[s.index],left,top,size,size);
+      ctx.globalAlpha=1;
+    });
+    screen.globalAlpha=s.alpha;
+    screen.drawImage(tinted[s.index],left,top,size,size);
+    screen.globalAlpha=1;
+  }
+  function endFactor(a,s){
+    const p=a.profile;
+    if(!p.outRange)return 1;
+    // As the pointer moves away, the provisional tip becomes ordinary
+    // permanent body paint. Holding still gradually loads a full wet dot.
+    const remaining=Math.max(0,a.depositDistance-s.distance);
+    const f=blend(p.end,1,smooth(remaining/(p.outRange*nozzleDiameter)));
+    return blend(f,1,smooth(a.stillMs/160));
+  }
+  function profileSize(a,s){return s.size*Math.max(.18,Math.min(1.65,s.startFactor*endFactor(a,s)));}
+  function hidePreview(){
+    if(previewBounds){
+      const b=previewBounds;previewBounds=null;
+      previewCanvas.style.display="none";
+      pigmentTouchesType(b.left,b.top,b.right,b.bottom);
+    }
+  }
+  function flushTail(a){
+    if(!a || !a.tail.length){hidePreview();return;}
+    for(const s of a.tail)paintStamp(s,profileSize(a,s));
+    a.tail.length=0;hidePreview();
+  }
+  function drawLiveTail(a){
+    const tail=a.tail;
+    // Only the small last segment is provisional. Older footprints are
+    // never redrawn, hence the whole accumulated canvas stays untouched.
+    const span=a.profile.outRange*nozzleDiameter;
+    let count=0;
+    while(count<tail.length && a.depositDistance-tail[count].distance>=span){
+      const s=tail[count++];paintStamp(s,s.size*s.startFactor);
+    }
+    if(count)tail.splice(0,count);
+    if(a.stillMs>=160){flushTail(a);return;}
+    if(!tail.length){hidePreview();return;}
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    const sizes=[];
+    for(const s of tail){
+      const size=profileSize(a,s);sizes.push(size);
+      left=Math.min(left,s.cx-size/2);right=Math.max(right,s.cx+size/2);
+      top=Math.min(top,s.cy-size/2);bottom=Math.max(bottom,s.cy+size/2);
+    }
+    left=Math.floor(left)-1;top=Math.floor(top)-1;
+    right=Math.ceil(right)+1;bottom=Math.ceil(bottom)+1;
+    const w=right-left,h=bottom-top;
+    const pw=Math.max(1,Math.ceil(w*ratioX)),ph=Math.max(1,Math.ceil(h*ratioY));
+    if(previewCanvas.width!==pw)previewCanvas.width=pw;
+    if(previewCanvas.height!==ph)previewCanvas.height=ph;
+    previewCtx.setTransform(1,0,0,1,0,0);
+    previewCtx.globalAlpha=1;previewCtx.clearRect(0,0,pw,ph);
+    previewCtx.setTransform(pw/w,0,0,ph/h,-left*pw/w,-top*ph/h);
+    for(let i=0;i<tail.length;i++){
+      const s=tail[i],size=sizes[i];previewCtx.globalAlpha=s.alpha;
+      previewCtx.drawImage(tinted[s.index],s.cx-size/2,s.cy-size/2,size,size);
+    }
+    previewCtx.globalAlpha=1;
+    if(previewBounds){
+      const b=previewBounds;pigmentTouchesType(b.left,b.top,b.right,b.bottom);
+    }
+    previewBounds={left,top,right,bottom};
+    previewCanvas.style.left=(originX+left)+"px";previewCanvas.style.top=(originY+top)+"px";
+    previewCanvas.style.width=w+"px";previewCanvas.style.height=h+"px";
+    previewCanvas.style.display="block";
+    pigmentTouchesType(left,top,right,bottom);
+  }
+
   // Overspray is accumulated, never animated or faded out while idle.
   function deposit(x,y,strength) {
     if(!ready || !tinted.length)return;
@@ -664,7 +765,6 @@ setTheme(0);
     const size=nozzleSize*brushScale*spread*rnd(.83,1.17);
     const cx=x+((active?active.biasX:0)+gaussian()*1.45)*brushScale;
     const cy=y+((active?active.biasY:0)+gaussian()*1.45)*brushScale;
-    const left=cx-size/2,top=cy-size/2;
     // Real aerosol output breathes slightly along a pass rather than
     // producing equal opacity at every stamp. Two independent, smoothly
     // varying signals change pigment coverage without changing nozzle size.
@@ -685,14 +785,15 @@ setTheme(0);
       }
     }
     const a=Math.max(0,Math.min(1,strength*output));
-    forTiles(left,top,left+size,top+size,ctx=>{
-      ctx.globalAlpha=a;
-      ctx.drawImage(brushes[i],left,top,size,size);
-      ctx.globalAlpha=1;
-    });
-    screen.globalAlpha=a;
-    screen.drawImage(tinted[i],left,top,size,size);
-    screen.globalAlpha=1;
+    const stamp={index:i,cx,cy,size,alpha:a,distance:active?active.depositDistance:0,startFactor:1};
+    if(active && previewCtx){
+      const p=active.profile;
+      const start=active.loadedStart?1:blend(p.start,1,
+        smooth(stamp.distance/(p.inRange*nozzleDiameter)));
+      stamp.startFactor=blend(start,1,smooth(active.stillMs/160));
+      if(active.stillMs>=160)paintStamp(stamp,stamp.size*stamp.startFactor);
+      else active.tail.push(stamp);
+    }else paintStamp(stamp,size);
     hasPaint=true;
     addWetness(x,y,a);
   }
@@ -896,6 +997,7 @@ setTheme(0);
     recentRuns.length=0;
     drips.length=0;
     hasPaint=false;
+    hidePreview();
     recolor(targetColor);
     if(reverseType){
       reverseType.style.visibility="hidden";
@@ -978,6 +1080,8 @@ setTheme(0);
     let length=0,px=a.lastX,py=a.lastY;
     for(const p of points){length+=Math.hypot(p.x-px,p.y-py);px=p.x;py=p.y;}
     a.moving=length>1.3;
+    a.stillMs=a.moving?0:Math.min(160,a.stillMs+dt);
+    if(a.stillMs>=160)a.loadedStart=true;
     if(a.moving){
       for(const p of points){
         const dx=p.x-a.lastX,dy=p.y-a.lastY,distance=Math.hypot(dx,dy);
@@ -1008,11 +1112,13 @@ setTheme(0);
       a.lastX=a.x;a.lastY=a.y;a.carry=0;
       deposit(a.x,a.y,Math.min(.99,.94*(dt/16.7))*a.pressure);
     }
+    if(previewCtx)drawLiveTail(a);
     a.lastTime=now;
     if(reschedule)frame=requestAnimationFrame(tick);
   }
 
   function stop() {
+    if(active)flushTail(active);
     if(active && active.fedRun)releaseRun(active.fedRun,performance.now());
     active=null;
     root.classList.remove("is-spraying");
@@ -1038,7 +1144,7 @@ setTheme(0);
       flow:1,spread:1,biasX:0,biasY:0,targetFlow:1,targetSpread:1,
       targetBiasX:0,targetBiasY:0,nextPulse:0,
       moving:false,travelSinceRun:0,nextRunDistance:rnd(39,134),
-      points:[],motion:0,dragged:false,carry:0,
+      points:[],motion:0,dragged:false,carry:0,profile:loadedProfile,tail:[],stillMs:0,loadedStart:false,
       densityBase:rnd(.91,1.01),densitySeed:rnd(0,10000),
       densityScale:rnd(24,55),depositDistance:0,depositX:null,depositY:null};
     frame=requestAnimationFrame(tick);
